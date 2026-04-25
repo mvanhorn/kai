@@ -98,6 +98,12 @@ except ImportError:
 
 log = logging.getLogger(__name__)
 
+# Module-level strong-reference set for fire-and-forget memory ingestion
+# tasks. asyncio only keeps weak refs to Tasks, so without a strong
+# reference the GC can drop a still-running task on a heap-pressure
+# event. Mirrors the `_background_tasks` pattern in webhook.py.
+_pending_memory_tasks: set[asyncio.Task[None]] = set()
+
 # Minimum interval between Telegram message edits (seconds).
 # Telegram rate-limits message edits; 2 seconds keeps us safely below the limit
 # while still giving the user a sense of streaming output.
@@ -3607,7 +3613,9 @@ async def _handle_response(
             except Exception:
                 log.warning("Memory ingestion failed", exc_info=True)
 
-        asyncio.create_task(_ingest_memory())  # noqa: RUF006
+        task = asyncio.create_task(_ingest_memory())
+        _pending_memory_tasks.add(task)
+        task.add_done_callback(_pending_memory_tasks.discard)
 
     # Voice-only mode: synthesize and send voice, fall back to text on failure
     if voice_only and final_text:

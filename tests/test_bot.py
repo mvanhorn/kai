@@ -4548,3 +4548,40 @@ class TestCommandMenu:
             f"Added: {menu_commands - EXPECTED_MENU_COMMANDS}, "
             f"Removed: {EXPECTED_MENU_COMMANDS - menu_commands}"
         )
+
+
+class TestPendingMemoryTasksRefSet:
+    """The memory ingestion task uses a strong-reference set to keep
+    asyncio from GC'ing it mid-flight (issue #386). The set must be
+    added-to on schedule and removed-from on completion."""
+
+    @pytest.mark.asyncio
+    async def test_set_holds_task_until_done(self):
+        from kai import bot
+
+        # Snapshot the existing set so a previous test can't bleed in.
+        before = set(bot._pending_memory_tasks)
+
+        async def _quick():
+            return None
+
+        task = asyncio.create_task(_quick())
+        bot._pending_memory_tasks.add(task)
+        task.add_done_callback(bot._pending_memory_tasks.discard)
+
+        # Membership while the task is in flight.
+        assert task in bot._pending_memory_tasks, (
+            "task should be tracked while running"
+        )
+
+        await task
+
+        # done_callback runs in a separate event-loop step; let it.
+        await asyncio.sleep(0)
+
+        assert task not in bot._pending_memory_tasks, (
+            "task should be discarded after completion"
+        )
+        assert set(bot._pending_memory_tasks) == before, (
+            "set should self-prune back to its prior state"
+        )
